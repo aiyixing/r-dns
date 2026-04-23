@@ -98,6 +98,36 @@ async fn handle_list() -> anyhow::Result<()> {
 }
 
 async fn handle_start() -> anyhow::Result<()> {
+    use std::net::TcpStream;
+    use std::time::Duration;
+    
+    let control_port = crate::daemon::server::DaemonServer::get_control_port();
+    let ports_to_check = [(80, "HTTP"), (443, "HTTPS"), (53, "DNS"), (control_port, "Control")];
+    
+    for (port, name) in &ports_to_check {
+        match TcpStream::connect_timeout(
+            &std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)), *port),
+            Duration::from_millis(500)
+        ) {
+            Ok(_) => {
+                if *port == 53 {
+                    print_error(&format!(
+                        "端口 {} ({}) 可能被占用。请检查是否有其他进程占用该端口，或使用管理员权限运行 'netstat -ano | findstr :{}' 查看占用进程。",
+                        port, name, port
+                    ), "PORT_BUSY");
+                    return Ok(());
+                }
+                print_error(&format!(
+                    "端口 {} ({}) 已被占用。这可能意味着守护进程已经在运行，或其他程序占用了该端口。",
+                    port, name
+                ), "PORT_BUSY");
+                return Ok(());
+            }
+            Err(_) => {
+            }
+        }
+    }
+    
     if DaemonClient::is_running() {
         if let Some(pid) = DaemonClient::get_pid() {
             print_success(DaemonStatus {
@@ -110,9 +140,27 @@ async fn handle_start() -> anyhow::Result<()> {
     
     let exe = std::env::current_exe()?;
     
+    let config_dir = match get_config_dir() {
+        Some(dir) => dir,
+        None => {
+            print_error("无法获取配置目录", "CONFIG_ERROR");
+            return Ok(());
+        }
+    };
+    
+    let log_file = config_dir.join("daemon.log");
+    
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("powershell");
-        c.args(["-Command", "Start-Process", "-FilePath", &exe.to_string_lossy(), "-ArgumentList", "daemon", "-WindowStyle", "Hidden"]);
+        c.args([
+            "-Command",
+            &format!(
+                "Start-Process -FilePath '{}' -ArgumentList 'daemon' -RedirectStandardOutput '{}' -RedirectStandardError '{}' -WindowStyle Hidden",
+                exe.to_string_lossy(),
+                log_file.to_string_lossy(),
+                log_file.to_string_lossy()
+            ),
+        ]);
         c
     } else {
         let mut c = Command::new(exe);
@@ -120,9 +168,9 @@ async fn handle_start() -> anyhow::Result<()> {
         c
     };
     
-    let status = cmd.spawn()?;
+    let _status = cmd.spawn()?;
     
-    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
     
     if DaemonClient::is_running() {
         let pid = DaemonClient::get_pid();
@@ -131,7 +179,23 @@ async fn handle_start() -> anyhow::Result<()> {
             pid,
         });
     } else {
-        print_error("Failed to start daemon", "START_FAILED");
+        let mut error_msg = "守护进程启动失败。".to_string();
+        
+        if log_file.exists() {
+            if let Ok(log_content) = std::fs::read_to_string(&log_file) {
+                if !log_content.is_empty() {
+                    error_msg = format!("守护进程启动失败。日志信息:\n{}", log_content);
+                }
+            }
+        }
+        
+        error_msg.push_str("\n可能的原因:");
+        error_msg.push_str("\n  1. 权限不足 - 绑定 80、443、53 端口需要管理员权限");
+        error_msg.push_str("\n  2. 端口被占用 - 检查是否有其他程序占用 80、443、53 端口");
+        error_msg.push_str("\n  3. 证书问题 - 请先运行 'r-dns trust' 安装证书");
+        error_msg.push_str("\n\n请尝试以管理员权限运行此命令。");
+        
+        print_error(&error_msg, "START_FAILED");
     }
     
     Ok(())

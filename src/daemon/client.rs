@@ -1,10 +1,9 @@
 use crate::config::get_config_dir;
 use crate::daemon::server::{DaemonCommand, DaemonResponse};
-use serde::de::DeserializeOwned;
-use std::net::SocketAddr;
-use tokio::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+use tokio::net::TcpStream as TokioTcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tracing::debug;
 
 pub struct DaemonClient;
 
@@ -14,6 +13,10 @@ impl DaemonClient {
     }
 
     pub fn is_running() -> bool {
+        if Self::is_control_port_busy() {
+            return true;
+        }
+        
         if let Some(pid_file) = Self::get_pid_file() {
             if pid_file.exists() {
                 if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
@@ -24,6 +27,16 @@ impl DaemonClient {
             }
         }
         false
+    }
+    
+    pub fn is_control_port_busy() -> bool {
+        let control_port = crate::daemon::server::DaemonServer::get_control_port();
+        let addr = SocketAddr::from(([127, 0, 0, 1], control_port));
+        
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            Ok(_) => true,
+            Err(_) => false,
+        }
     }
 
     pub fn get_pid() -> Option<u32> {
@@ -42,7 +55,7 @@ impl DaemonClient {
     pub async fn send_command(cmd: DaemonCommand) -> anyhow::Result<DaemonResponse> {
         let addr = SocketAddr::from(([127, 0, 0, 1], crate::daemon::server::DaemonServer::get_control_port()));
         
-        let mut stream = TcpStream::connect(&addr).await?;
+        let mut stream = TokioTcpStream::connect(&addr).await?;
         
         let cmd_json = serde_json::to_string(&cmd)?;
         stream.write_all(cmd_json.as_bytes()).await?;
@@ -78,7 +91,7 @@ impl DaemonClient {
 }
 
 #[cfg(windows)]
-fn is_process_running(pid: u32) -> bool {
+pub fn is_process_running(pid: u32) -> bool {
     use std::process::Command;
     
     let output = Command::new("tasklist")
@@ -95,7 +108,7 @@ fn is_process_running(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn is_process_running(pid: u32) -> bool {
+pub fn is_process_running(pid: u32) -> bool {
     use nix::sys::signal::{kill, Signal};
     use nix::unistd::Pid;
     
