@@ -1,0 +1,54 @@
+[package]
+name = "r-dns"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "r-dns"
+path = "src/main.rs"
+
+[features]
+default = ["rustls"]
+rustls = ["tokio-rustls", "rustls-pemfile", "rcgen", "rustls-pki-types"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.37", features = ["full"] }
+axum = { version = "0.7", features = ["tokio", "ws"] }
+hyper = { version = "1.2", features = ["full"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+dirs = "5.0"
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest = { version = "0.12", features = ["blocking"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = "0.6"
+rustls-pki-types = { version = "1.0", optional = true }
+http-body-util = "0.1"
+hickory-proto = "0.25"
+hickory-server = "0.25"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["user"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_NetworkManagement_Dns",
+    "Win32_UI_Shell",
+] }
+
+# TLS dependencies
+tokio-rustls = { version = "0.26", optional = true }
+rustls-pemfile = { version = "2.0", optional = true }
+rcgen = { version = "0.13", optional = true, features = ["pem", "x509-parser"] }
