@@ -4,10 +4,9 @@ use crate::proxy::websocket::{self, WebSocketState};
 use crate::tls::CertificateManager;
 use axum::{
     body::Body,
-    extract::{ws::WebSocketUpgrade, FromRequestParts, State},
+    extract::{ws::WebSocketUpgrade, Extension, FromRequest, State},
     http::{header, Request, StatusCode},
-    middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     Router,
 };
 use hyper::body::Incoming;
@@ -18,7 +17,7 @@ use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 use tokio_rustls::TlsAcceptor;
-use tower::ServiceExt;
+use tower::{Service, ServiceExt};
 use tracing::{info, debug, error};
 
 #[cfg(feature = "rustls")]
@@ -89,12 +88,8 @@ impl ProxyServer {
         };
 
         Router::new()
-            .fallback(http::proxy_handler)
+            .fallback(fallback_handler)
             .route("/health", axum::routing::get(http::health_handler))
-            .layer(middleware::from_fn_with_state(
-                app_state.clone(),
-                detect_websocket_upgrade,
-            ))
             .layer(axum::extract::Extension(proxy_state))
             .layer(axum::extract::Extension(ws_state))
             .with_state(app_state)
@@ -224,7 +219,7 @@ async fn handle_https_connection(
             
             let mut make_service = app.into_make_service();
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-            let svc = make_service.call(&addr).await?;
+            let svc = Service::call(&mut make_service, &addr).await?;
             let result = svc.oneshot(axum_req).await;
             result.map_err(|e| anyhow::anyhow!(e))
         }
@@ -243,10 +238,11 @@ async fn handle_https_connection(
     Ok(())
 }
 
-async fn detect_websocket_upgrade(
+async fn fallback_handler(
     State(state): State<AppState>,
+    Extension(proxy_state): Extension<ProxyState>,
+    Extension(ws_state): Extension<WebSocketState>,
     req: Request<Body>,
-    next: Next,
 ) -> Response<Body> {
     let is_websocket = req.headers()
         .get(header::CONNECTION)
@@ -265,7 +261,7 @@ async fn detect_websocket_upgrade(
         
         let host = extract_host(&req).unwrap_or_default();
         let port = {
-            let mappings = state.websocket.mappings.read().await;
+            let mappings = ws_state.mappings.read().await;
             mappings.get(&host).copied()
         };
         
@@ -289,11 +285,7 @@ async fn detect_websocket_upgrade(
             format!("ws://127.0.0.1:{}{}?{}", port, path, query)
         };
         
-        let (parts, body) = req.into_parts();
-        let mut req_parts = parts;
-        req_parts.extensions.insert(body);
-        
-        match WebSocketUpgrade::from_request_parts(&mut req_parts, &()).await {
+        match WebSocketUpgrade::from_request(req, &()).await {
             Ok(upgrade) => {
                 return upgrade.on_upgrade(|socket| {
                     websocket::handle_websocket(socket, ws_uri)
@@ -309,7 +301,15 @@ async fn detect_websocket_upgrade(
         }
     }
     
-    next.run(req).await
+    match http::proxy_handler(Extension(proxy_state), req).await {
+        Ok(resp) => resp,
+        Err(status) => {
+            Response::builder()
+                .status(status)
+                .body(Body::from("Proxy error"))
+                .unwrap()
+        }
+    }
 }
 
 fn extract_host<B>(req: &Request<B>) -> Option<String> {

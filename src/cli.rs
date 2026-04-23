@@ -67,23 +67,23 @@ pub enum Commands {
     #[command(name = "cert-generate")]
     CertGenerate,
     
-    /// 添加 hosts 条目
+    /// 启用本地 DNS 解析
     /// 
-    /// 示例: r-dns hosts-add frontend.cli
-    #[command(name = "hosts-add")]
-    HostsAdd {
-        /// 域名
-        domain: String,
-    },
+    /// 示例: r-dns dns-enable
+    #[command(name = "dns-enable")]
+    DnsEnable,
     
-    /// 移除 hosts 条目
+    /// 禁用本地 DNS 解析
     /// 
-    /// 示例: r-dns hosts-remove frontend.cli
-    #[command(name = "hosts-remove")]
-    HostsRemove {
-        /// 域名
-        domain: String,
-    },
+    /// 示例: r-dns dns-disable
+    #[command(name = "dns-disable")]
+    DnsDisable,
+    
+    /// 查看 DNS 配置状态
+    /// 
+    /// 示例: r-dns dns-status
+    #[command(name = "dns-status")]
+    DnsStatus,
     
     /// 以守护进程模式运行 (内部使用)
     /// 

@@ -1,4 +1,5 @@
 use crate::config::get_config_dir;
+use crate::dns::DnsServer;
 use crate::proxy::ProxyServer;
 use crate::tls::CertificateManager;
 use serde::{Deserialize, Serialize};
@@ -66,16 +67,30 @@ impl DaemonServer {
         let config_dir = get_config_dir()
             .ok_or_else(|| anyhow::anyhow!("Cannot get config directory"))?;
         
-        let cert_manager = CertificateManager::new(config_dir);
+        let cert_manager = CertificateManager::new(config_dir.clone());
         
         let proxy_server = ProxyServer::new(self.http_port, self.https_port)
             .with_cert_manager(cert_manager);
+        
+        let dns_mappings = {
+            use crate::config::load_config;
+            let config = load_config().unwrap_or_default();
+            config.mappings.into_iter().map(|(domain, m)| (domain, m.port)).collect()
+        };
+        
+        let dns_server = DnsServer::with_mappings(Default::default(), dns_mappings);
         
         let control_addr = SocketAddr::from(([127, 0, 0, 1], Self::get_control_port()));
         
         tokio::spawn(async move {
             if let Err(e) = proxy_server.run().await {
                 error!("Proxy server error: {}", e);
+            }
+        });
+        
+        tokio::spawn(async move {
+            if let Err(e) = dns_server.run().await {
+                error!("DNS server error: {}", e);
             }
         });
         

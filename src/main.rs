@@ -3,7 +3,7 @@ mod config;
 mod output;
 mod proxy;
 mod tls;
-mod hosts;
+mod dns;
 mod daemon;
 
 use cli::{Cli, Commands};
@@ -11,7 +11,7 @@ use clap::Parser;
 use config::{add_mapping, remove_mapping, get_mappings, get_config_dir};
 use output::{print_success, print_error, MappingInfo, DaemonStatus, format_domain};
 use tls::{CertificateManager, TrustManager};
-use hosts::HostsManager;
+use dns::{DnsConfigManager, NrptManager};
 use daemon::{DaemonClient, DaemonServer};
 
 use serde_json::json;
@@ -33,8 +33,9 @@ async fn main() {
         Commands::Trust => handle_trust().await,
         Commands::Untrust => handle_untrust().await,
         Commands::CertGenerate => handle_cert_generate().await,
-        Commands::HostsAdd { domain } => handle_hosts_add(domain).await,
-        Commands::HostsRemove { domain } => handle_hosts_remove(domain).await,
+        Commands::DnsEnable => handle_dns_enable().await,
+        Commands::DnsDisable => handle_dns_disable().await,
+        Commands::DnsStatus => handle_dns_status().await,
         Commands::Daemon => handle_daemon().await,
     };
     
@@ -54,12 +55,6 @@ async fn handle_add(name: String, port: u16) -> anyhow::Result<()> {
     let domain = format_domain(&name);
     
     let mapping = add_mapping(&name, port)?;
-    
-    let hosts_manager = HostsManager::new();
-    if let Err(e) = hosts_manager.add_entry(&domain) {
-        println!(r#"{{"success":true,"domain":"{}","port":{},"note":"需要管理员权限修改 hosts 文件，请手动添加或重新以管理员身份运行"}}"#, domain, port);
-        return Ok(());
-    }
     
     let info = MappingInfo {
         name: mapping.name,
@@ -82,9 +77,6 @@ async fn handle_remove(name: String) -> anyhow::Result<()> {
         print_error("Mapping not found", "NOT_FOUND");
         return Ok(());
     }
-    
-    let hosts_manager = HostsManager::new();
-    let _ = hosts_manager.remove_entry(&domain);
     
     print_success(json!({
         "removed": true,
@@ -253,38 +245,54 @@ async fn handle_cert_generate() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_hosts_add(domain: String) -> anyhow::Result<()> {
-    let hosts_manager = HostsManager::new();
-    
-    match hosts_manager.add_entry(&domain) {
+async fn handle_dns_enable() -> anyhow::Result<()> {
+    match DnsConfigManager::enable_local_dns("127.0.0.1") {
         Ok(_) => {
             print_success(json!({
-                "added": true,
-                "domain": domain
+                "dns_enabled": true,
+                "dns_server": "127.0.0.1",
+                "note": "请确保 DNS 服务器已启动 (r-dns start)"
             }));
         }
         Err(e) => {
-            print_error(&format!("Failed to add hosts entry: {}\n请以管理员/root身份运行", e), "HOSTS_ADD_FAILED");
+            print_error(&format!("Failed to enable DNS: {}\n请以管理员/root身份运行", e), "DNS_ENABLE_FAILED");
         }
     }
     
     Ok(())
 }
 
-async fn handle_hosts_remove(domain: String) -> anyhow::Result<()> {
-    let hosts_manager = HostsManager::new();
-    
-    match hosts_manager.remove_entry(&domain) {
+async fn handle_dns_disable() -> anyhow::Result<()> {
+    match DnsConfigManager::disable_local_dns() {
         Ok(_) => {
             print_success(json!({
-                "removed": true,
-                "domain": domain
+                "dns_disabled": true
             }));
         }
         Err(e) => {
-            print_error(&format!("Failed to remove hosts entry: {}\n请以管理员/root身份运行", e), "HOSTS_REMOVE_FAILED");
+            print_error(&format!("Failed to disable DNS: {}\n请以管理员/root身份运行", e), "DNS_DISABLE_FAILED");
         }
     }
+    
+    Ok(())
+}
+
+async fn handle_dns_status() -> anyhow::Result<()> {
+    let enabled = DnsConfigManager::is_local_dns_enabled();
+    
+    #[cfg(windows)]
+    let nameservers = {
+        let nrpt = NrptManager::new();
+        nrpt.get_cli_rule_nameservers()
+    };
+    
+    #[cfg(not(windows))]
+    let nameservers: Option<Vec<String>> = None;
+    
+    print_success(json!({
+        "dns_enabled": enabled,
+        "nameservers": nameservers
+    }));
     
     Ok(())
 }
